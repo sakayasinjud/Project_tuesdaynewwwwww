@@ -2,7 +2,8 @@
 /* ==================================================
    HOTEL MANAGEMENT SYSTEM
    7 TABLES - CHEN ER DIAGRAM
-   Frontend - SQL Server via API
+   Frontend - LocalStorage
+   No SQL Server / No API
 ================================================== */
 
 const emptyData = {
@@ -16,6 +17,8 @@ const emptyData = {
 };
 
 let data = cloneEmptyData();
+
+const STORAGE_KEY = "HotelFlow_Data";
 
 /* ==================================================
    DATABASE SCHEMA
@@ -142,38 +145,129 @@ const menu = [
 
 /* ==================================================
    LOAD / SAVE DATA
+   ใช้ LocalStorage แทน SQL Server
 ================================================== */
 
 function cloneEmptyData() {
   return JSON.parse(JSON.stringify(emptyData));
 }
 
-async function api(method, url, body) {
-  const res = await fetch(url, {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: body ? JSON.stringify(body) : undefined
-  });
+// โหลดข้อมูลจาก LocalStorage
+function loadData() {
+  try {
+    const savedData = localStorage.getItem(STORAGE_KEY);
 
-  const json = await res.json().catch(() => ({}));
+    if (savedData) {
+      const parsedData = JSON.parse(savedData);
 
-  if (!res.ok) {
-    throw new Error(json.message || "เกิดข้อผิดพลาด");
+      data = {
+        ...cloneEmptyData(),
+        ...parsedData
+      };
+    } else {
+      data = cloneEmptyData();
+      saveData();
+    }
+  } catch (error) {
+    console.error("Load data error:", error);
+    data = cloneEmptyData();
+    saveData();
   }
-
-  return json;
 }
 
-async function loadData() {
-  const keys = Object.keys(emptyData);
+// บันทึกข้อมูลลง LocalStorage
+function saveData() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  } catch (error) {
+    console.error("Save data error:", error);
+    throw new Error("ไม่สามารถบันทึกข้อมูลได้ กรุณาตรวจสอบพื้นที่จัดเก็บ");
+  }
+}
 
-  const results = await Promise.all(
-    keys.map(key => api("GET", `/api/${key}`))
-  );
+// จำลอง API เดิมด้วย LocalStorage
+// ทำให้ส่วนเพิ่ม แก้ไข และลบข้อมูลยังใช้โค้ดเดิมได้
+async function api(method, url, body) {
+  const parts = url.split("/").filter(Boolean);
+  const key = parts[1];
+  const id = parts[2];
 
-  keys.forEach((key, i) => {
-    data[key] = results[i];
-  });
+  if (!data[key]) {
+    throw new Error("ไม่พบตารางข้อมูล");
+  }
+
+  const config = schema[key];
+
+  if (!config) {
+    throw new Error("ไม่พบโครงสร้างตาราง");
+  }
+
+  const pkField = config.fields.find(field => field[3] === "PK");
+
+  if (!pkField) {
+    throw new Error("ไม่พบ Primary Key");
+  }
+
+  const pk = pkField[0];
+
+  // GET
+  if (method === "GET") {
+    return data[key];
+  }
+
+  // POST
+  if (method === "POST") {
+    const duplicate = data[key].some(item =>
+      String(item[pk]) === String(body[pk])
+    );
+
+    if (duplicate) {
+      throw new Error("รหัสข้อมูลนี้มีอยู่แล้ว");
+    }
+
+    data[key].push(body);
+    saveData();
+
+    return body;
+  }
+
+  // PUT
+  if (method === "PUT") {
+    const index = data[key].findIndex(item =>
+      String(item[pk]) === String(id)
+    );
+
+    if (index === -1) {
+      throw new Error("ไม่พบข้อมูลที่ต้องการแก้ไข");
+    }
+
+    data[key][index] = {
+      ...body,
+      [pk]: data[key][index][pk]
+    };
+
+    saveData();
+
+    return data[key][index];
+  }
+
+  // DELETE
+  if (method === "DELETE") {
+    const index = data[key].findIndex(item =>
+      String(item[pk]) === String(id)
+    );
+
+    if (index === -1) {
+      throw new Error("ไม่พบข้อมูลที่ต้องการลบ");
+    }
+
+    data[key].splice(index, 1);
+    saveData();
+
+    return { success: true };
+  }
+
+  throw new Error("ไม่รองรับคำสั่งนี้");
 }
 
 /* ==================================================
@@ -404,8 +498,8 @@ function isRoomAvailable(
       return false;
     }
 
-    const oldStart = detail.CheckInDate;
-    const oldEnd = detail.CheckOutDate;
+    const oldStart = String(detail.CheckInDate || "").slice(0, 10);
+    const oldEnd = String(detail.CheckOutDate || "").slice(0, 10);
 
     if (!oldStart || !oldEnd) return false;
 
@@ -819,7 +913,7 @@ function renderTablePage(key) {
       <div class="panel-head">
         <div>
           <h2>รายการ${config.title}</h2>
-          <p>ตารางฐานข้อมูล ${config.table} · ${rows.length} รายการ</p>
+          <p>ตารางข้อมูล ${config.table} · ${rows.length} รายการ</p>
         </div>
 
         <input class="search" id="tableSearch" placeholder="ค้นหาข้อมูล...">
@@ -884,8 +978,11 @@ function renderTablePage(key) {
 function inputHTML(field, value, key, record = {}) {
   const [name, label, type, role] = field;
   const id = `field_${name}`;
+
   const safeValue = escapeHTML(
-    type === "date" ? String(value ?? "").slice(0, 10) : (value ?? "")
+    type === "date"
+      ? String(value ?? "").slice(0, 10)
+      : (value ?? "")
   );
 
   // วันที่บันทึกอัตโนมัติ
@@ -1417,16 +1514,13 @@ function renderCurrentPage() {
    START APPLICATION
 ================================================== */
 
-async function startApp() {
+function startApp() {
   const page = currentPage();
 
   renderShell(page);
 
-  try {
-    await loadData();
-  } catch (error) {
-    showToast("เชื่อมต่อฐานข้อมูลไม่ได้: " + error.message);
-  }
+  // โหลดข้อมูลจาก LocalStorage
+  loadData();
 
   renderCurrentPage();
 }
